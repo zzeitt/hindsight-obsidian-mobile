@@ -69,6 +69,13 @@ function parseList(value: string): string[] {
 }
 
 export class HindsightSettingTab extends PluginSettingTab {
+  private connectionDraft?: Pick<HindsightSettings,
+    "connectionMode" | "apiUrl" | "apiKey" | "bankId" | "tailscaleUrl" | "tailscaleApiKey" | "tailscaleBankId">;
+
+  hide(): void {
+    this.connectionDraft = undefined;
+  }
+
   constructor(
     app: App,
     private readonly plugin: HindsightPlugin
@@ -80,6 +87,16 @@ export class HindsightSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
+    const draft = this.connectionDraft ??= {
+      connectionMode: this.plugin.settings.connectionMode,
+      apiUrl: this.plugin.settings.apiUrl,
+      apiKey: this.plugin.settings.apiKey,
+      bankId: this.plugin.settings.bankId,
+      tailscaleUrl: this.plugin.settings.tailscaleUrl,
+      tailscaleApiKey: this.plugin.settings.tailscaleApiKey,
+      tailscaleBankId: this.plugin.settings.tailscaleBankId,
+    };
+
     new Setting(containerEl)
       .setName("Connection")
       .setDesc(
@@ -88,93 +105,56 @@ export class HindsightSettingTab extends PluginSettingTab {
       .addDropdown((d) =>
         d
           .addOptions({ direct: "API URL (direct)", tailscale: "Tailscale (HTTPS)" })
-          .setValue(this.plugin.settings.connectionMode ?? "direct")
-          .onChange(async (v) => {
-            this.plugin.settings.connectionMode = v as ConnectionMode;
-            await this.plugin.saveSettings();
+          .setValue(draft.connectionMode ?? "direct")
+          .onChange((v) => {
+            draft.connectionMode = v as ConnectionMode;
             this.display();
           })
       );
 
-    if ((this.plugin.settings.connectionMode ?? "direct") === "tailscale") {
-      new Setting(containerEl)
-        .setName("Tailscale HTTPS URL")
-        .setDesc(
-          "Private HTTPS base URL on your tailnet, e.g. https://your-machine.your-tailnet.ts.net or a Serve path. Do not use 127.0.0.1 on iPhone."
-        )
-        .addText((t) =>
-          t
-            .setPlaceholder("https://your-machine.your-tailnet.ts.net")
-            .setValue(this.plugin.settings.tailscaleUrl)
-            .onChange(async (v) => {
-              this.plugin.settings.tailscaleUrl = v.trim();
-              await this.plugin.saveSettings();
-            })
-        );
+    const tailscale = draft.connectionMode === "tailscale";
+    const url = tailscale ? "tailscaleUrl" : "apiUrl";
+    const token = tailscale ? "tailscaleApiKey" : "apiKey";
+    const bank = tailscale ? "tailscaleBankId" : "bankId";
 
-      new Setting(containerEl)
-        .setName("Tailscale API key")
-        .setDesc("Optional. Stored separately from the direct API key in this vault's plugin config.")
-        .addText((t) => {
-          t.setValue(this.plugin.settings.tailscaleApiKey).onChange(async (v) => {
-            this.plugin.settings.tailscaleApiKey = v.trim();
-            await this.plugin.saveSettings();
-          });
-          t.inputEl.type = "password";
-        });
+    new Setting(containerEl)
+      .setName(tailscale ? "Tailscale HTTPS URL" : "API URL")
+      .setDesc(tailscale
+        ? "Private HTTPS base URL on your tailnet. Do not use 127.0.0.1 on iPhone."
+        : "Hindsight Cloud default; use http://localhost:8888 for self-hosted.")
+      .addText((t) => t
+        .setPlaceholder(tailscale ? "https://your-machine.your-tailnet.ts.net" : DEFAULT_SETTINGS.apiUrl)
+        .setValue(draft[url])
+        .onChange((v) => { draft[url] = v.trim(); }));
 
-      new Setting(containerEl)
-        .setName("Tailscale bank name")
-        .setDesc("Required. Must exist on the Tailscale endpoint before syncing. There is no default fallback.")
-        .addText((t) =>
-          t
-            .setPlaceholder("coding-agent::workspace")
-            .setValue(this.plugin.settings.tailscaleBankId)
-            .onChange(async (v) => {
-              this.plugin.settings.tailscaleBankId = v.trim();
-              await this.plugin.saveSettings();
-            })
-        );
-    } else {
-      new Setting(containerEl)
-        .setName("API URL")
-        .setDesc("Hindsight Cloud default; use http://localhost:8888 for self-hosted.")
-        .addText((t) =>
-          t
-            .setPlaceholder("https://api.hindsight.vectorize.io")
-            .setValue(this.plugin.settings.apiUrl)
-            .onChange(async (v) => {
-              this.plugin.settings.apiUrl = v.trim();
-              await this.plugin.saveSettings();
-            })
-        );
+    new Setting(containerEl)
+      .setName(tailscale ? "Tailscale API key" : "API key")
+      .setDesc(tailscale
+        ? "Optional. Stored separately from the direct API key in this vault's plugin config."
+        : "Hindsight Cloud API key. Stored in this vault's plugin config.")
+      .addText((t) => {
+        t.inputEl.type = "password";
+        t.setValue(draft[token]).onChange((v) => { draft[token] = v.trim(); });
+      });
 
-      new Setting(containerEl)
-        .setName("API key")
-        .setDesc("Hindsight Cloud API key. Stored in this vault's plugin config.")
-        .addText((t) => {
-          t.setValue(this.plugin.settings.apiKey).onChange(async (v) => {
-            this.plugin.settings.apiKey = v.trim();
-            await this.plugin.saveSettings();
-          });
-          t.inputEl.type = "password";
-        });
+    new Setting(containerEl)
+      .setName(tailscale ? "Tailscale bank name" : "Bank name")
+      .setDesc(tailscale
+        ? "Required. Must exist on the Tailscale endpoint before syncing. There is no default fallback."
+        : "Default: obsidian. Vaults are kept separate by a vault: tag.")
+      .addText((t) => t
+        .setPlaceholder(tailscale ? "coding-agent::workspace" : "obsidian")
+        .setValue(draft[bank])
+        .onChange((v) => { draft[bank] = v.trim(); }));
 
-      new Setting(containerEl)
-        .setName("Bank name")
-        .setDesc(
-          "Shared across all your vaults (default: obsidian). Vaults are kept separate by a vault: tag, so use the same bank in each vault."
-        )
-        .addText((t) =>
-          t
-            .setPlaceholder(this.plugin.getBankId())
-            .setValue(this.plugin.settings.bankId)
-            .onChange(async (v) => {
-              this.plugin.settings.bankId = v.trim();
-              await this.plugin.saveSettings();
-            })
-        );
-    }
+    new Setting(containerEl)
+      .setName("Apply connection")
+      .setDesc("Save the selected mode, URL, key and bank together before testing or syncing.")
+      .addButton((b) => b.setButtonText("Apply").onClick(async () => {
+        Object.assign(this.plugin.settings, draft);
+        await this.plugin.saveSettings();
+        new Notice("Hindsight: connection settings applied.");
+      }));
 
     new Setting(containerEl)
       .setName("Include folders")

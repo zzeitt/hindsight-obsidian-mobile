@@ -131,15 +131,16 @@ export default class HindsightPlugin extends Plugin {
    * shows "syncing…", then a fresh "synced" timestamp or an error state.
    */
   private async withSync<T>(op: () => Promise<T>): Promise<T> {
+    const generation = this.generation;
     this.syncing += 1;
     this.lastSyncError = false;
     this.updateStatusBar();
     try {
       const result = await op();
-      this.lastSyncAt = Date.now();
+      if (generation === this.generation) this.lastSyncAt = Date.now();
       return result;
     } catch (err) {
-      this.lastSyncError = true;
+      if (generation === this.generation) this.lastSyncError = true;
       throw err;
     } finally {
       this.syncing -= 1;
@@ -251,12 +252,17 @@ export default class HindsightPlugin extends Plugin {
 
   private async flushDirty(): Promise<void> {
     if (!this.engine || this.dirty.size === 0) return;
-    const engine = this.engine;
+    const generation = this.generation;
     const paths = [...this.dirty];
     this.dirty.clear();
     await this.withSync(async () => {
       for (const path of paths) {
-        if (engine !== this.engine) return;
+        if (generation !== this.generation) return;
+        const engine = this.engine;
+        if (!engine) {
+          this.dirty.add(path);
+          continue;
+        }
         const file = this.app.vault.getAbstractFileByPath(path);
         if (file instanceof TFile) {
           try {
