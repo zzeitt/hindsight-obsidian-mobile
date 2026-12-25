@@ -36,6 +36,7 @@ export class PluginSettingTab {}
 export class Setting {}
 export class TFile {}
 export const MarkdownRenderer = { render: vi.fn() };
+export const Platform = { isDesktopApp: false }; // Exercise the mobile UI path by default.
 export function debounce<T extends unknown[]>(fn: (...args: T) => unknown): (...args: T) => void {
   return (...args: T) => void fn(...args);
 }

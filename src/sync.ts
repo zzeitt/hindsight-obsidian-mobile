@@ -8,9 +8,9 @@
  * runtime.
  */
 
-import { createHash } from "node:crypto";
 import type { HindsightClient } from "./client";
 import { normalizeNote, normalizeTag } from "./frontmatter";
+import { sha256Hex } from "./sha256";
 import type { ObservationScopes, TimestampSource } from "./types";
 
 export interface SyncFile {
@@ -130,7 +130,7 @@ export class SyncEngine {
   }
 
   private hash(content: string): string {
-    return `sha256:${createHash("sha256").update(content).digest("hex")}`;
+    return `sha256:${sha256Hex(content)}`;
   }
 
   /**

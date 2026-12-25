@@ -23,6 +23,13 @@ function encodeDocPath(documentId: string): string {
   return documentId.split("/").map(encodeURIComponent).join("/");
 }
 
+export type ConnectionCheck =
+  | "ok"
+  | "unreachable"
+  | "forbidden"
+  | "missing-bank"
+  | "invalid-response";
+
 export class HindsightClient {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
@@ -138,5 +145,44 @@ export class HindsightClient {
     } catch {
       return false;
     }
+  }
+
+  /** Read-only probe of API readiness and access to the selected bank. */
+  async checkConnection(bankId: string): Promise<ConnectionCheck> {
+    let health: TransportResponse;
+    try {
+      health = await this.transport({
+        url: `${this.baseUrl}/health`,
+        method: "GET",
+        headers: this.headers(),
+      });
+    } catch {
+      return "unreachable";
+    }
+    if (health.status < 200 || health.status >= 300) return "unreachable";
+
+    let resp: TransportResponse;
+    try {
+      resp = await this.transport({
+        url: `${this.bankUrl(bankId, "/documents")}?limit=0`,
+        method: "GET",
+        headers: this.headers(),
+      });
+    } catch {
+      return "unreachable";
+    }
+    if (resp.status === 401 || resp.status === 403) return "forbidden";
+    const detail = (resp.json as { detail?: unknown } | undefined)?.detail;
+    if (
+      resp.status === 404 &&
+      typeof detail === "string" &&
+      /bank/i.test(detail) &&
+      /not\s+found/i.test(detail)
+    ) {
+      return "missing-bank";
+    }
+    if (resp.status < 200 || resp.status >= 300) return "invalid-response";
+    const items = (resp.json as { items?: unknown } | undefined)?.items;
+    return Array.isArray(items) ? "ok" : "invalid-response";
   }
 }

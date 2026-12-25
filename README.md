@@ -38,6 +38,18 @@ Your own frontmatter `tags`/`aliases` are carried through too.
 
 While in beta, install via [BRAT](https://github.com/TfTHacker/obsidian42-brat): add the repo [`vectorize-io/hindsight-obsidian`](https://github.com/vectorize-io/hindsight-obsidian) — the dedicated plugin repo BRAT installs from (see [Distribution](#distribution--maintainers)) — then enable it under **Settings → Community plugins**.
 
+### iPhone / iPad
+
+This fork has plugin ID `hindsight-mobile`, so it can be installed alongside the official `hindsight` plugin without overwriting it. Settings and sync indexes are not migrated from the official plugin.
+
+1. Build `main.js`, `manifest.json`, and `styles.css` with `npm ci && npm run build`.
+2. Copy those three files into your iOS vault at `.obsidian/plugins/hindsight-mobile/`.
+3. In Obsidian: **Settings → Community plugins → Reload** and enable **Hindsight Mobile**.
+
+To reach a daemon that only listens on `127.0.0.1:9077` on your computer, join the iPhone and computer to the same private tailnet and expose the daemon over Tailscale Serve's HTTPS URL. Do not use `127.0.0.1` in the plugin on iPhone (that is the phone itself), and do not use public Tailscale Funnel for this. Then open **Settings → Hindsight Mobile**, set **Connection** to **Tailscale (HTTPS)**, enter the private HTTPS base URL and an existing bank name, and press **Test** under **Test connection**. The test only performs GET requests to `/health` and the bank's documents endpoint with `limit=0`; it does not create a bank or add notes.
+
+Enabling vault sync is a write operation: it can add, replace, and delete documents in the selected bank. Point it at a dedicated bank first if you use the same Hindsight server for coding-agent memory.
+
 **Self-hosting alternative:**
 
 ```bash
@@ -48,10 +60,11 @@ hindsight-api
 
 ## Configuration
 
-Open **Settings → Hindsight**:
+Open **Settings → Hindsight Mobile**:
 
 | Setting                   | Default                              | Description                                                                                                      |
 | ------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| Connection                | API URL (direct)                     | Choose **Tailscale (HTTPS)** for the separate private URL, key, and required bank                                 |
 | API URL                   | `https://api.hindsight.vectorize.io` | Hindsight server (use `http://localhost:8888` for self-hosted)                                                   |
 | API key                   | —                                    | Hindsight Cloud API key                                                                                          |
 | Bank name                 | `obsidian`                           | Shared bank for all your vaults (separated by `vault:` tags)                                                     |

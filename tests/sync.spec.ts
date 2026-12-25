@@ -392,6 +392,27 @@ describe("exclude tags (#6759)", () => {
   });
 });
 
+describe("mobile content hashing", () => {
+  it("preserves an existing Unicode hash without platform crypto", async () => {
+    vi.stubGlobal("crypto", undefined);
+    try {
+      const files = { "u.md": { content: "# A\n你好 📱", mtime: 1, ctime: 0 } };
+      const { engine, client, index, vault } = makeEngine(files);
+
+      expect(await engine.ingestFile(vault.getMarkdownFiles()[0])).toBe("created");
+      expect(index["u.md"].hash).toBe(
+        "sha256:606934e1dce0c2866693281efa6b5ecfc36031fbc11d562e8ef4e66587a4f520"
+      );
+
+      files["u.md"].mtime = 2;
+      expect(await engine.ingestFile(vault.getMarkdownFiles()[0])).toBe("skipped");
+      expect(client.retain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
 describe("retain strategy (#6661)", () => {
   const strategyOf = (client: ReturnType<typeof fakeClient>, docId: string) =>
     (client.retain.mock.calls.find((c) => c[1] === docId)?.[3] as { strategy?: string }).strategy;

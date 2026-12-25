@@ -1,12 +1,18 @@
 import { type App, Notice, PluginSettingTab, Setting } from "obsidian";
+import type { ConnectionMode } from "./connection";
 import type HindsightPlugin from "./main";
 import type { Budget, ObservationScopes, TimestampSource } from "./types";
 
 export interface HindsightSettings {
+  connectionMode: ConnectionMode;
   apiUrl: string;
   apiKey: string;
   /** Blank → the shared default bank `obsidian` (all vaults, separated by vault: tags). */
   bankId: string;
+  tailscaleUrl: string;
+  tailscaleApiKey: string;
+  /** Tailscale requires an explicit bank; never falls back to the direct profile. */
+  tailscaleBankId: string;
   includeFolders: string[];
   excludeFolders: string[];
   /** Notes whose frontmatter `tags` hold any of these never reach the bank. */
@@ -30,9 +36,13 @@ export interface HindsightSettings {
 }
 
 export const DEFAULT_SETTINGS: HindsightSettings = {
+  connectionMode: "direct",
   apiUrl: "https://api.hindsight.vectorize.io",
   apiKey: "",
   bankId: "",
+  tailscaleUrl: "",
+  tailscaleApiKey: "",
+  tailscaleBankId: "",
   includeFolders: [],
   excludeFolders: [],
   excludeTags: [],
@@ -71,43 +81,100 @@ export class HindsightSettingTab extends PluginSettingTab {
     containerEl.empty();
 
     new Setting(containerEl)
-      .setName("API URL")
-      .setDesc("Hindsight Cloud default; use http://localhost:8888 for self-hosted.")
-      .addText((t) =>
-        t
-          .setPlaceholder("https://api.hindsight.vectorize.io")
-          .setValue(this.plugin.settings.apiUrl)
-          .onChange(async (v) => {
-            this.plugin.settings.apiUrl = v.trim();
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(containerEl)
-      .setName("API key")
-      .setDesc("Hindsight Cloud API key. Stored in this vault's plugin config.")
-      .addText((t) => {
-        t.setValue(this.plugin.settings.apiKey).onChange(async (v) => {
-          this.plugin.settings.apiKey = v.trim();
-          await this.plugin.saveSettings();
-        });
-        t.inputEl.type = "password";
-      });
-
-    new Setting(containerEl)
-      .setName("Bank name")
+      .setName("Connection")
       .setDesc(
-        "Shared across all your vaults (default: obsidian). Vaults are kept separate by a vault: tag, so use the same bank in each vault."
+        "Direct API URL or a private Tailscale HTTPS endpoint. Tailscale membership is configured outside Obsidian."
       )
-      .addText((t) =>
-        t
-          .setPlaceholder(this.plugin.getBankId())
-          .setValue(this.plugin.settings.bankId)
+      .addDropdown((d) =>
+        d
+          .addOptions({ direct: "API URL (direct)", tailscale: "Tailscale (HTTPS)" })
+          .setValue(this.plugin.settings.connectionMode ?? "direct")
           .onChange(async (v) => {
-            this.plugin.settings.bankId = v.trim();
+            this.plugin.settings.connectionMode = v as ConnectionMode;
             await this.plugin.saveSettings();
+            this.display();
           })
       );
+
+    if ((this.plugin.settings.connectionMode ?? "direct") === "tailscale") {
+      new Setting(containerEl)
+        .setName("Tailscale HTTPS URL")
+        .setDesc(
+          "Private HTTPS base URL on your tailnet, e.g. https://your-machine.your-tailnet.ts.net or a Serve path. Do not use 127.0.0.1 on iPhone."
+        )
+        .addText((t) =>
+          t
+            .setPlaceholder("https://your-machine.your-tailnet.ts.net")
+            .setValue(this.plugin.settings.tailscaleUrl)
+            .onChange(async (v) => {
+              this.plugin.settings.tailscaleUrl = v.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+
+      new Setting(containerEl)
+        .setName("Tailscale API key")
+        .setDesc("Optional. Stored separately from the direct API key in this vault's plugin config.")
+        .addText((t) => {
+          t.setValue(this.plugin.settings.tailscaleApiKey).onChange(async (v) => {
+            this.plugin.settings.tailscaleApiKey = v.trim();
+            await this.plugin.saveSettings();
+          });
+          t.inputEl.type = "password";
+        });
+
+      new Setting(containerEl)
+        .setName("Tailscale bank name")
+        .setDesc("Required. Must exist on the Tailscale endpoint before syncing. There is no default fallback.")
+        .addText((t) =>
+          t
+            .setPlaceholder("coding-agent::workspace")
+            .setValue(this.plugin.settings.tailscaleBankId)
+            .onChange(async (v) => {
+              this.plugin.settings.tailscaleBankId = v.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+    } else {
+      new Setting(containerEl)
+        .setName("API URL")
+        .setDesc("Hindsight Cloud default; use http://localhost:8888 for self-hosted.")
+        .addText((t) =>
+          t
+            .setPlaceholder("https://api.hindsight.vectorize.io")
+            .setValue(this.plugin.settings.apiUrl)
+            .onChange(async (v) => {
+              this.plugin.settings.apiUrl = v.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+
+      new Setting(containerEl)
+        .setName("API key")
+        .setDesc("Hindsight Cloud API key. Stored in this vault's plugin config.")
+        .addText((t) => {
+          t.setValue(this.plugin.settings.apiKey).onChange(async (v) => {
+            this.plugin.settings.apiKey = v.trim();
+            await this.plugin.saveSettings();
+          });
+          t.inputEl.type = "password";
+        });
+
+      new Setting(containerEl)
+        .setName("Bank name")
+        .setDesc(
+          "Shared across all your vaults (default: obsidian). Vaults are kept separate by a vault: tag, so use the same bank in each vault."
+        )
+        .addText((t) =>
+          t
+            .setPlaceholder(this.plugin.getBankId())
+            .setValue(this.plugin.settings.bankId)
+            .onChange(async (v) => {
+              this.plugin.settings.bankId = v.trim();
+              await this.plugin.saveSettings();
+            })
+        );
+    }
 
     new Setting(containerEl)
       .setName("Include folders")
@@ -252,12 +319,18 @@ export class HindsightSettingTab extends PluginSettingTab {
       b.setButtonText("Test").onClick(async () => {
         const client = this.plugin.getClient();
         if (!client) {
-          new Notice("Set an API URL first.");
+          new Notice("Hindsight: configure a valid connection first.");
           return;
         }
-        new Notice(
-          (await client.health()) ? "Hindsight: connected ✓" : "Hindsight: could not connect"
-        );
+        const result = await client.checkConnection(this.plugin.getBankId());
+        const messages = {
+          ok: "Hindsight: connected; bank is accessible ✓",
+          unreachable: "Hindsight: API unreachable. Check the URL and network/Tailscale connection.",
+          forbidden: "Hindsight: API reachable; bank access denied. Check the API key.",
+          "missing-bank": "Hindsight: API reachable; bank not found.",
+          "invalid-response": "Hindsight: API reachable; unexpected response from bank check.",
+        };
+        new Notice(messages[result]);
       })
     );
   }

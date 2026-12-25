@@ -161,3 +161,72 @@ describe("HindsightClient", () => {
     expect(body.items[0].observation_scopes).toBeUndefined();
   });
 });
+
+describe("HindsightClient.checkConnection", () => {
+  beforeEach(() => {
+    mock.mockReset();
+  });
+
+  const healthy = { status: 200, text: "ok", json: { status: "healthy" } };
+  const emptyBank = ok({ items: [], total: 0, limit: 0, offset: 0 });
+
+  it("probes health and the selected bank read-only", async () => {
+    mock.mockResolvedValueOnce(healthy).mockResolvedValueOnce(emptyBank);
+    const client = new HindsightClient("https://api.example.com", "secret", mock);
+
+    await expect(client.checkConnection("coding-agent::workspace")).resolves.toBe("ok");
+    expect(mock).toHaveBeenCalledTimes(2);
+    expect(mock.mock.calls[0][0]).toMatchObject({
+      method: "GET",
+      url: "https://api.example.com/health",
+      headers: { Authorization: "Bearer secret" },
+    });
+    expect(mock.mock.calls[1][0]).toMatchObject({
+      method: "GET",
+      url: "https://api.example.com/v1/default/banks/coding-agent%3A%3Aworkspace/documents?limit=0",
+      headers: { Authorization: "Bearer secret" },
+    });
+    expect(mock.mock.calls[1][0].body).toBeUndefined();
+  });
+
+  it("reports transport failures and unhealthy APIs as unreachable", async () => {
+    mock.mockRejectedValueOnce(new Error("net::ERR_CONNECTION_REFUSED"));
+    const client = new HindsightClient("https://api.example.com", undefined, mock);
+    await expect(client.checkConnection("b")).resolves.toBe("unreachable");
+    expect(mock).toHaveBeenCalledTimes(1);
+
+    mock.mockReset();
+    mock.mockResolvedValueOnce({ status: 503, text: "unavailable", json: {} });
+    await expect(client.checkConnection("b")).resolves.toBe("unreachable");
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes forbidden banks from a reachable API", async () => {
+    for (const status of [401, 403]) {
+      mock.mockReset();
+      mock.mockResolvedValueOnce(healthy).mockResolvedValueOnce({ status, text: "", json: {} });
+      const client = new HindsightClient("https://api.example.com", undefined, mock);
+      await expect(client.checkConnection("b")).resolves.toBe("forbidden");
+      expect(mock).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("reports an explicit missing-bank response", async () => {
+    mock.mockResolvedValueOnce(healthy).mockResolvedValueOnce(notFound("Bank 'b' not found"));
+    const client = new HindsightClient("https://api.example.com", undefined, mock);
+    await expect(client.checkConnection("b")).resolves.toBe("missing-bank");
+  });
+
+  it("rejects proxy HTML and unexpected 404 responses as invalid", async () => {
+    for (const response of [
+      { status: 200, text: "<html>login</html>", json: undefined },
+      { status: 200, text: "{}", json: {} },
+      { status: 404, text: "Not Found", json: { detail: "Not Found" } },
+    ]) {
+      mock.mockReset();
+      mock.mockResolvedValueOnce(healthy).mockResolvedValueOnce(response);
+      const client = new HindsightClient("https://api.example.com", undefined, mock);
+      await expect(client.checkConnection("b")).resolves.toBe("invalid-response");
+    }
+  });
+});

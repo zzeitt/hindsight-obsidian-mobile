@@ -9,9 +9,9 @@ const production = process.argv[2] === "production";
 const pluginContext = await esbuild.context({
   entryPoints: ["src/main.ts"],
   bundle: true,
-  // Obsidian and Electron are provided by the host at runtime; never bundle them.
-  // Externalize node builtins in both bare ("crypto") and prefixed ("node:crypto") forms.
-  external: ["obsidian", "electron", "node:*", ...builtins],
+  platform: "browser",
+  // Obsidian is provided by the host; the mobile renderer has no Node or Electron modules.
+  external: ["obsidian"],
   format: "cjs",
   target: "es2022",
   logLevel: "info",

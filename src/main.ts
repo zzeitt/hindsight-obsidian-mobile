@@ -1,7 +1,8 @@
-import { type Debouncer, Notice, Plugin, TFile, addIcon, debounce, setIcon } from "obsidian";
+import { type Debouncer, Notice, Platform, Plugin, TFile, addIcon, debounce, setIcon } from "obsidian";
 import { HINDSIGHT_ICON_ID, HINDSIGHT_ICON_SVG, HINDSIGHT_MARK_DATA_URI } from "./branding";
 import { ChatView, VIEW_TYPE_CHAT } from "./chat-view";
 import { HindsightClient } from "./client";
+import { bindIndexOnLoad, connectionKey, resolveConnection } from "./connection";
 import { obsidianTransport } from "./obsidian-transport";
 import { DEFAULT_SETTINGS, type HindsightSettings, HindsightSettingTab } from "./settings";
 import { SyncEngine, type SyncConfig, type SyncIndex, type SyncVault } from "./sync";
@@ -11,11 +12,14 @@ interface PluginData {
   settings: HindsightSettings;
   syncIndex: SyncIndex;
   lastSyncAt: number | null;
+  connectionKey?: string | null;
 }
 
 export default class HindsightPlugin extends Plugin {
   settings: HindsightSettings = { ...DEFAULT_SETTINGS };
   private syncIndex: SyncIndex = {};
+  private connectionKey: string | null = null;
+  private generation = 0;
   private client: HindsightClient | null = null;
   private engine: SyncEngine | null = null;
   private dirty = new Set<string>();
@@ -82,13 +86,15 @@ export default class HindsightPlugin extends Plugin {
 
     // Persistent sync indicator: text + a refresh button, click to sync now,
     // refreshed on a timer so "x ago" stays live.
-    this.statusBarEl = this.addStatusBarItem();
-    this.statusBarEl.addClass("mod-clickable", "hindsight-statusbar");
-    this.statusTextEl = this.statusBarEl.createSpan();
-    this.statusIconEl = this.statusBarEl.createSpan({ cls: "hindsight-statusbar__icon" });
-    setIcon(this.statusIconEl, "refresh-cw");
-    this.statusBarEl.addEventListener("click", () => void this.syncVault());
-    this.registerInterval(window.setInterval(() => this.updateStatusBar(), 30_000));
+    if (Platform.isDesktopApp) {
+      this.statusBarEl = this.addStatusBarItem();
+      this.statusBarEl.addClass("mod-clickable", "hindsight-statusbar");
+      this.statusTextEl = this.statusBarEl.createSpan();
+      this.statusIconEl = this.statusBarEl.createSpan({ cls: "hindsight-statusbar__icon" });
+      setIcon(this.statusIconEl, "refresh-cw");
+      this.statusBarEl.addEventListener("click", () => void this.syncVault());
+      this.registerInterval(window.setInterval(() => this.updateStatusBar(), 30_000));
+    }
     this.updateStatusBar();
   }
 
@@ -150,7 +156,7 @@ export default class HindsightPlugin extends Plugin {
   getBankId(): string {
     // One shared bank across all vaults by default; vaults are separated by a
     // `vault:` tag, not by separate banks (DESIGN.md §4.1).
-    return this.settings.bankId.trim() || "obsidian";
+    return resolveConnection(this.settings)?.bankId ?? "";
   }
 
   /** Strip a `<vault>/` prefix from a document id so it resolves as a vault path. */
@@ -250,6 +256,7 @@ export default class HindsightPlugin extends Plugin {
     this.dirty.clear();
     await this.withSync(async () => {
       for (const path of paths) {
+        if (engine !== this.engine) return;
         const file = this.app.vault.getAbstractFileByPath(path);
         if (file instanceof TFile) {
           try {
@@ -265,28 +272,49 @@ export default class HindsightPlugin extends Plugin {
   // ── Wiring / persistence ────────────────────────────────────────────────
 
   private rebuildClient(): void {
+    const connection = resolveConnection(this.settings);
+    const key = connection ? connectionKey(connection) : null;
+    if (key && key !== this.connectionKey) {
+      this.connectionKey = key;
+      this.syncIndex = {};
+      this.lastSyncAt = null;
+      this.dirty.clear();
+      this.generation += 1;
+    }
+    if (!connection) {
+      this.client = null;
+      this.engine = null;
+      this.updateStatusBar();
+      return;
+    }
     try {
-      this.client = this.settings.apiUrl.trim()
-        ? new HindsightClient(this.settings.apiUrl, this.settings.apiKey, obsidianTransport)
-        : null;
+      this.client = new HindsightClient(connection.url, connection.token || undefined, obsidianTransport);
     } catch {
       this.client = null;
+      this.engine = null;
+      this.updateStatusBar();
+      return;
     }
-    this.engine = this.client
-      ? new SyncEngine(
-          this.client,
-          this.app.vault as unknown as SyncVault,
-          this.syncConfig(),
-          this.syncIndex,
-          (idx) => this.saveIndex(idx)
-        )
-      : null;
+    const generation = this.generation;
+    const ownedKey = key;
+    const ownedIndex = this.syncIndex;
+    this.engine = new SyncEngine(
+      this.client,
+      this.app.vault as unknown as SyncVault,
+      this.syncConfig(connection.bankId),
+      ownedIndex,
+      async (index) => {
+        if (generation !== this.generation || ownedKey !== this.connectionKey) return;
+        this.syncIndex = index;
+        await this.savePluginData();
+      }
+    );
     this.updateStatusBar();
   }
 
-  private syncConfig(): SyncConfig {
+  private syncConfig(bankId: string): SyncConfig {
     return {
-      bankId: this.getBankId(),
+      bankId,
       includeFolders: this.settings.includeFolders,
       excludeFolders: this.settings.excludeFolders,
       vaultName: this.app.vault.getName(),
@@ -301,8 +329,20 @@ export default class HindsightPlugin extends Plugin {
   private async loadPluginData(): Promise<void> {
     const data = (await this.loadData()) as Partial<PluginData> | null;
     this.settings = { ...DEFAULT_SETTINGS, ...(data?.settings ?? {}) };
-    this.syncIndex = data?.syncIndex ?? {};
-    this.lastSyncAt = data?.lastSyncAt ?? null;
+    const connection = resolveConnection(this.settings);
+    const bound = bindIndexOnLoad(
+      {
+        connectionKey: data?.connectionKey ?? null,
+        syncIndex: data?.syncIndex ?? {},
+        lastSyncAt: data?.lastSyncAt ?? null,
+      },
+      connection,
+      (this.settings.connectionMode ?? "direct") === "direct"
+    );
+    this.connectionKey = bound.connectionKey;
+    this.syncIndex = bound.syncIndex;
+    this.lastSyncAt = bound.lastSyncAt;
+    if (bound.changed) await this.savePluginData();
   }
 
   private async savePluginData(): Promise<void> {
@@ -310,13 +350,9 @@ export default class HindsightPlugin extends Plugin {
       settings: this.settings,
       syncIndex: this.syncIndex,
       lastSyncAt: this.lastSyncAt,
+      connectionKey: this.connectionKey,
     };
     await this.saveData(data);
-  }
-
-  private async saveIndex(index: SyncIndex): Promise<void> {
-    this.syncIndex = index;
-    await this.savePluginData();
   }
 
   private reportError(err: unknown): void {

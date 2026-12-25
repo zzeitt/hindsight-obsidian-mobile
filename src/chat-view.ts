@@ -21,7 +21,7 @@ const NOTES_VISIBLE = 3;
 // px — the composer grows with the message up to this height, then scrolls.
 const INPUT_MAX_HEIGHT = 240;
 
-export const VIEW_TYPE_CHAT = "hindsight-chat";
+export const VIEW_TYPE_CHAT = "hindsight-mobile-chat";
 
 const ALL = ""; // sentinel for "no filter" in the dropdowns
 
